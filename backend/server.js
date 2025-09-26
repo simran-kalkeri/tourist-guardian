@@ -117,7 +117,7 @@ app.get('/api/debug/simulation-stats', (req, res) => {
 
 // Face verification test endpoint
 app.get('/api/debug/test-face-verification', async (req, res) => {
-  const faceVerificationAPI = 'http://10.1.10.60:8000/verify-text'
+  const faceVerificationAPI = 'http://10.1.24.194:8000/verify-text'
   try {
     console.log('🔍 Testing face verification API connectivity:', faceVerificationAPI)
     
@@ -157,7 +157,7 @@ app.get('/api/debug/test-face-verification', async (req, res) => {
 // Debug endpoint to understand face verification API response format
 app.get('/api/debug/face-verification-format', (req, res) => {
   res.json({
-    apiEndpoint: 'http://10.1.10.60:8000/verify-text',
+    apiEndpoint: 'http://10.1.24.194:8000/verify-text',
     expectedMethod: 'POST',
     expectedFormat: 'multipart/form-data',
     expectedFields: {

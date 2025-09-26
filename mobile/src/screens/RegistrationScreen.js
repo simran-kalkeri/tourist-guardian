@@ -7,10 +7,10 @@ import * as ImagePicker from 'expo-image-picker'
 // Fallback to common emulator IPs, else require user LAN IP
 const API_BASE =
   process.env.EXPO_PUBLIC_API_BASE_URL ||
-  (Platform.OS === 'android' ? 'http://10.1.23.4:5000' : 'http://127.0.0.1:5000')
+  (Platform.OS === 'android' ? 'http://10.1.21.47:5000' : 'http://127.0.0.1:5000')
 
 // Face verification API endpoint
-const FACE_VERIFICATION_API = 'http://10.1.10.60:8000/verify-text'
+const FACE_VERIFICATION_API = 'http://10.1.24.194:8000/verify-text'
 
 export default function RegistrationScreen({ navigation }) {
   const [name, setName] = useState('')
@@ -58,41 +58,56 @@ export default function RegistrationScreen({ navigation }) {
 
   // Face verification functions
   const takePicture = async () => {
+    console.log('📸 takePicture function called - starting face verification process')
+    
     try {
-      // 🔥 Try camera first, fall back to gallery if camera fails
-      let result
+      console.log('🔐 Requesting camera permissions...')
       
-      try {
-        // Request camera permissions
-        const { status } = await ImagePicker.requestCameraPermissionsAsync()
-        if (status !== 'granted') {
-          console.log('⚠️ Camera permission denied, trying gallery instead')
-          return await selectFromGallery()
-        }
-
-        // Use camera with minimal options
-        result = await ImagePicker.launchCameraAsync({
-          allowsEditing: true,
-          aspect: [1, 1],
-          quality: 0.7,
-          base64: true
-        })
-      } catch (cameraError) {
-        console.error('❌ Camera failed, trying gallery:', cameraError.message)
-        return await selectFromGallery()
+      // Request camera permissions
+      const { status } = await ImagePicker.requestCameraPermissionsAsync()
+      console.log('📝 Camera permission status:', status)
+      
+      if (status !== 'granted') {
+        console.log('❌ Camera permission denied')
+        Alert.alert('Camera Permission Required', 'Please allow camera access for face verification.')
+        return
       }
+      
+      console.log('✅ Camera permissions granted, launching camera...')
+      
+      // Use simplified ImagePicker options for maximum compatibility
+      const result = await ImagePicker.launchCameraAsync({
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+        base64: true
+        // No mediaTypes specified to avoid compatibility issues
+      })
+      
+      console.log('📦 Camera result received:', { canceled: result.canceled, assetsLength: result.assets?.length })
 
-      if (!result.canceled && result.assets[0]) {
+      if (!result.canceled && result.assets && result.assets[0]) {
         const imageUri = result.assets[0].uri
         const imageBase64 = result.assets[0].base64
         
-        console.log('📸 Photo captured, starting face verification...')
+        console.log('✅ Photo captured successfully!')
+        console.log('🖼️ Image URI:', imageUri)
+        console.log('📊 Base64 data length:', imageBase64?.length || 0, 'characters')
+        
         setFaceImage(imageUri)
+        console.log('📸 Starting face verification process...')
         await verifyFace(imageBase64)
+      } else {
+        console.log('⚠️ User canceled photo capture or no image data received')
+        console.log('🔍 Result details:', JSON.stringify(result, null, 2))
       }
     } catch (error) {
-      console.error('❌ Error taking picture:', error)
-      Alert.alert('Camera Error', 'Failed to capture photo. Please try again.')
+      console.error('❌ Error in takePicture function:', error.message)
+      console.error('🔍 Full error details:', error)
+      Alert.alert(
+        'Camera Error', 
+        `Failed to capture photo: ${error.message}. Please check camera permissions and try again.`
+      )
     }
   }
 
@@ -290,7 +305,11 @@ export default function RegistrationScreen({ navigation }) {
         
         <TouchableOpacity 
           style={[styles.verifyButton, verifyingFace && styles.disabledButton]} 
-          onPress={takePicture}
+          onPress={() => {
+            console.log('💱 Face verification button pressed!')
+            console.log('📄 Current state:', { verifyingFace, faceVerified, faceImage: !!faceImage })
+            takePicture()
+          }}
           disabled={verifyingFace}
         >
           <Text style={styles.verifyButtonText}>

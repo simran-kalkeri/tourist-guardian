@@ -8,7 +8,7 @@ import { Platform } from 'react-native'
 // Configurable API base for Expo Go; falls back to emulator/localhost
 const API_BASE =
   process.env.EXPO_PUBLIC_API_BASE_URL ||
-  (Platform.OS === 'android' ? 'http://10.1.23.4:5000' : 'http://127.0.0.1:5000')
+  (Platform.OS === 'android' ? 'http://10.1.21.47:5000' : 'http://127.0.0.1:5000')
 let WS_URL
 try {
   const u = new URL(API_BASE)
@@ -315,27 +315,95 @@ export default function MapScreen({ route }) {
   }
 
   const leafletHTML = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <style>html,body,#map{height:100%;margin:0;padding:0} .leaflet-container{background:#f8fafc}</style>
+    <style>
+      html,body,#map{height:100%;margin:0;padding:0;font-family:Arial,sans-serif;background:#e8f4fd}
+      .simple-map{width:100%;height:100%;position:relative;background:#e8f4fd}
+      .map-info{position:absolute;top:10px;left:10px;background:rgba(255,255,255,0.9);padding:8px;border-radius:4px;font-size:12px;z-index:1000}
+      .marker{position:absolute;width:20px;height:20px;background:#dc2626;border:2px solid white;border-radius:50%;transform:translate(-50%,-50%);z-index:100}
+      .coordinates{position:absolute;bottom:10px;left:10px;background:rgba(0,0,0,0.7);color:white;padding:4px 8px;border-radius:4px;font-size:11px}
+    </style>
   </head>
   <body>
-    <div id="map"></div>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <div id="map" class="simple-map">
+      <div class="map-info">📍 Tourist Location (Simplified Map)</div>
+      <div id="marker" class="marker"></div>
+      <div id="coordinates" class="coordinates">Lat: ${coords.latitude.toFixed(6)}, Lng: ${coords.longitude.toFixed(6)}</div>
+    </div>
     <script>
-      const NE_BOUNDS = [[21.5,88.0],[29.9,97.5]];
-      const center = [${NE_CENTER.latitude}, ${NE_CENTER.longitude}];
-      const map = L.map('map', { zoomControl: true, maxBounds: NE_BOUNDS }).setView(center, 7);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
-      const marker = L.marker(center).addTo(map);
-      function update(lat, lng){ marker.setLatLng([lat, lng]); map.setView([lat, lng], map.getZoom()); }
-      document.addEventListener('message', ev => { try { const d = JSON.parse(ev.data); if(d.type==='coords') update(d.lat,d.lng); } catch(e){} });
-      window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({ ready: true }));
+      let currentLat = ${coords.latitude};
+      let currentLng = ${coords.longitude};
+      
+      function updateMarkerPosition(lat, lng) {
+        try {
+          currentLat = lat;
+          currentLng = lng;
+          
+          const marker = document.getElementById('marker');
+          const coordinates = document.getElementById('coordinates');
+          
+          if (marker && coordinates) {
+            // Simple positioning - center the marker in the view
+            const mapWidth = window.innerWidth;
+            const mapHeight = window.innerHeight;
+            
+            marker.style.left = (mapWidth / 2) + 'px';
+            marker.style.top = (mapHeight / 2) + 'px';
+            
+            coordinates.textContent = 'Lat: ' + lat.toFixed(6) + ', Lng: ' + lng.toFixed(6);
+            
+            console.log('✅ Marker updated to:', lat, lng);
+          }
+        } catch(error) {
+          console.error('❌ Error updating marker:', error);
+        }
+      }
+      
+      // Initialize marker position
+      updateMarkerPosition(currentLat, currentLng);
+      
+      // Listen for coordinate updates from React Native
+      document.addEventListener('message', function(event) {
+        try {
+          const data = JSON.parse(event.data);
+          console.log('📨 Received message:', data);
+          
+          if (data.type === 'coords' && data.lat && data.lng) {
+            updateMarkerPosition(data.lat, data.lng);
+          }
+        } catch(error) {
+          console.error('❌ Message parsing error:', error);
+        }
+      });
+      
+      // Notify React Native that the simple map is ready
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ 
+          type: 'ready',
+          mapType: 'simple',
+          center: [currentLat, currentLng],
+          timestamp: new Date().toISOString()
+        }));
+        console.log('✅ Simple map ready, notified React Native');
+      }
+      
+      console.log('✅ Simple map initialized successfully');
     </script>
   </body></html>`
 
   useEffect(() => {
-    if (webviewRef.current) {
-      try { webviewRef.current.postMessage(JSON.stringify({ type: 'coords', lat: coords.latitude, lng: coords.longitude })) } catch {}
+    if (webviewRef.current && coords.latitude && coords.longitude) {
+      try {
+        const message = JSON.stringify({ 
+          type: 'coords', 
+          lat: coords.latitude, 
+          lng: coords.longitude,
+          timestamp: new Date().toISOString()
+        })
+        console.log('📤 Sending coords to WebView:', message)
+        webviewRef.current.postMessage(message)
+      } catch (error) {
+        console.error('❌ Error sending coords to WebView:', error)
+      }
     }
   }, [coords])
 
@@ -348,6 +416,12 @@ export default function MapScreen({ route }) {
           showsUserLocation={false}
           followsUserLocation={false}
           showsMyLocationButton={false}
+          onMapReady={() => console.log('✅ React Native Map is ready')}
+          onRegionChangeComplete={(region) => console.log('🗺️ Map region changed:', region)}
+          onError={(error) => console.error('❌ React Native Map error:', error)}
+          loadingEnabled={true}
+          loadingIndicatorColor="#666666"
+          loadingBackgroundColor="#f8fafc"
         >
           {/* Tourist marker with enhanced styling */}
           <Marker 
@@ -409,8 +483,25 @@ export default function MapScreen({ route }) {
           ref={webviewRef}
           originWhitelist={["*"]}
           source={{ html: leafletHTML }}
-          javaScriptEnabled
-          onMessage={() => {}}
+          javaScriptEnabled={true}
+          domStorageEnabled={true}
+          startInLoadingState={true}
+          scalesPageToFit={true}
+          mixedContentMode="compatibility"
+          allowsInlineMediaPlayback={true}
+          mediaPlaybackRequiresUserAction={false}
+          onMessage={(event) => {
+            try {
+              const data = JSON.parse(event.nativeEvent.data)
+              console.log('📨 WebView message received:', data)
+            } catch (error) {
+              console.error('❌ WebView message parsing error:', error)
+            }
+          }}
+          onError={(error) => console.error('❌ WebView error:', error)}
+          onHttpError={(error) => console.error('❌ WebView HTTP error:', error)}
+          onLoadStart={() => console.log('🔄 WebView loading started')}
+          onLoadEnd={() => console.log('✅ WebView loading completed')}
         />
       </View>
       <View style={{ position:'absolute', top: 40, left: 16, right: 16, backgroundColor:'#ffffff', padding: 12, borderRadius: 8, elevation: 2 }}>
