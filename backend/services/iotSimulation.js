@@ -244,7 +244,7 @@ class IoTSimulationService {
         return
       }
 
-      // 🔥 FIXED: Only simulate tourists that are in simulation mode
+      // ✅ FIXED Issue #4: Only simulate tourists that are in simulation mode
       const simulatedTourists = await this.Tourist.find({ 
         isActive: true, 
         simulationMode: true 
@@ -285,7 +285,7 @@ class IoTSimulationService {
 
   // Add new tourist to simulation
   async addTouristToSimulation(tourist) {
-    // 🔥 FIXED: Only add tourists that are in simulation mode
+    // ✅ FIXED Issue #4: Only add tourists that are in simulation mode
     if (this.isRunning && tourist.isActive && tourist.simulationMode) {
       await this.startTouristSimulation(tourist)
     }

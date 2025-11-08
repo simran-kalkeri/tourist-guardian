@@ -129,8 +129,8 @@ const AdminDashboard = () => {
           isActive: true,
           name: tourist.name,
           aadharOrPassport: 'PROTECTED', // PII is protected in public endpoint
-          tripStart: new Date().toISOString(),
-          tripEnd: new Date(Date.now() + 24*60*60*1000).toISOString(),
+          tripStart: tourist.tripStart || new Date().toISOString(),
+          tripEnd: tourist.tripEnd || new Date(Date.now() + 24*60*60*1000).toISOString(),
           emergencyContact: 'PROTECTED'
         }))
         setTourists(transformedTourists)
@@ -324,12 +324,22 @@ const AdminDashboard = () => {
     }
   }
 
-  const handleAlert = (alertIndex, action) => {
-    setAlerts(prevAlerts => 
-      prevAlerts.map((alert, index) => 
-        index === alertIndex ? { ...alert, handled: true } : alert
-      )
-    )
+  const handleAlert = async (alert, alertIndex) => {
+    try {
+      const token = localStorage.getItem('authToken')
+      await fetch(`${apiBase}/api/alerts/${alert._id}/handle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ alertType: alert.type })
+      })
+      
+      setAlerts(prevAlerts => prevAlerts.filter((_, index) => index !== alertIndex))
+    } catch (error) {
+      console.error('Error marking alert as handled:', error)
+    }
   }
   
   // Test function to generate sample alerts
@@ -886,7 +896,7 @@ const AdminDashboard = () => {
                             </div>
                           </div>
                           <button
-                            onClick={() => handleAlert(idx, 'handled')}
+                            onClick={() => handleAlert(a, idx)}
                             className="ml-2 px-3 py-1 bg-green-100 text-green-700 hover:bg-green-200 rounded-md text-xs font-medium transition-colors"
                           >
                             Mark Handled

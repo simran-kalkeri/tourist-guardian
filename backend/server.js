@@ -282,30 +282,9 @@ const Alert = mongoose.model("Alert", alertSchema)
 mongoose.set('bufferCommands', true);
 mongoose.set('strictQuery', false);
 
+// ✅ FIXED Issue #2: Removed duplicate MongoDB connection
+// MongoDB connection now only happens in startServer() function
 let mongoConnected = false;
-
-mongoose
-  .connect(MONGODB_URI, {
-    serverSelectionTimeoutMS: 30000, // Wait up to 30s for server selection
-    socketTimeoutMS: 0, // Disable socket timeout
-    connectTimeoutMS: 30000, // Give up initial connection after 30s
-    maxPoolSize: 10, // Maintain up to 10 socket connections
-    minPoolSize: 2, // Maintain a minimum of 2 socket connections
-    maxIdleTimeMS: 30000, // Close connections after 30s of inactivity
-    retryWrites: true,
-    retryReads: true,
-    heartbeatFrequencyMS: 10000, // Send heartbeat every 10s
-  })
-  .then(() => {
-    console.log("✅ Connected to MongoDB Atlas successfully")
-    mongoConnected = true
-  })
-  .catch((err) => {
-    console.error("❌ MongoDB Atlas connection failed:", err.message)
-    console.log("Please check your internet connection and MongoDB Atlas credentials")
-    // Do not exit immediately; allow app to run in limited mode
-    mongoConnected = false
-  })
 
 // Blockchain setup
 const BlockchainService = require("../blockchain/utils")
@@ -611,7 +590,7 @@ app.post("/api/tourists/register", auditRegistration, async (req, res) => {
       // Set actual coordinates for immediate display
       latitude: (resolvedItinerary[0]?.lat ?? 26.2006),
       longitude: (resolvedItinerary[0]?.lng ?? 92.9376),
-      locationSource: 'initial', // 🔥 FIXED: Mark as initial until first GPS update
+      locationSource: 'initial', // ✅ FIXED Issue #3: Mark as initial until first GPS update
       flags: { 
         simulated: false, // 🔥 CHANGED: Mark as real tourist
         usedFallbackId: usedFallbackId // Track if blockchain was unavailable
@@ -718,7 +697,9 @@ app.get("/api/public/tourist-locations", async (req, res) => {
       sosActive: 1,
       locationSource: 1,
       updatedAt: 1,
-      simulationMode: 1
+      simulationMode: 1,
+      tripStart: 1,
+      tripEnd: 1
     }).sort({ updatedAt: -1 })
     
     res.json({ 
@@ -731,7 +712,9 @@ app.get("/api/public/tourist-locations", async (req, res) => {
         sosActive: t.sosActive,
         locationSource: t.locationSource,
         lastUpdate: t.updatedAt,
-        simulated: t.simulationMode
+        simulated: t.simulationMode,
+        tripStart: t.tripStart,
+        tripEnd: t.tripEnd
       }))
     })
   } catch (error) {
@@ -740,15 +723,8 @@ app.get("/api/public/tourist-locations", async (req, res) => {
   }
 })
 
+// ✅ FIXED Issue #11: Removed dead clampToNE code
 // 3. Update Tourist Location
-// NE bounds (approximate)
-const NE_BOUNDS = { minLat: 21.5, maxLat: 29.9, minLng: 88.0, maxLng: 97.5 }
-function clampToNE(lat, lng) {
-  const clampedLat = Math.min(Math.max(lat, NE_BOUNDS.minLat), NE_BOUNDS.maxLat)
-  const clampedLng = Math.min(Math.max(lng, NE_BOUNDS.minLng), NE_BOUNDS.maxLng)
-  return { latitude: clampedLat, longitude: clampedLng }
-}
-
 app.post("/api/tourists/:id/location", async (req, res) => {
   try {
     const { id } = req.params
@@ -771,6 +747,17 @@ app.post("/api/tourists/:id/location", async (req, res) => {
         ignored: true, 
         reason: 'tourist_inactive',
         message: 'Location update ignored - tourist is inactive'
+      })
+    }
+    
+    // ✅ FIXED Issue #9: Check if trip has expired
+    const now = new Date()
+    if (existing.tripEnd && existing.tripEnd < now) {
+      console.log(`🚫 Trip expired for tourist ${id} at ${existing.tripEnd}`);
+      return res.status(400).json({ 
+        error: 'Trip expired',
+        message: 'Location updates not accepted - trip has ended',
+        tripEnd: existing.tripEnd
       })
     }
     
@@ -880,55 +867,41 @@ app.post("/api/tourists/:id/location", async (req, res) => {
           }
         }
         
-        // Ensure tourist is still active before adding alert
-        const isActiveDoc = await Tourist.exists({ blockchainId: Number(id), isActive: true })
-        if (isActiveDoc) {
-          alerts.push(geofenceAlert)
-          
-          // Store geofence alert in database for persistence
-          try {
-            const alertDoc = new Alert(geofenceAlert)
-            await alertDoc.save()
-            console.log(`💾 Saved geofence alert to database: ${alertDoc._id}`);
-          } catch (dbError) {
-            console.error('Failed to save geofence alert to database:', dbError)
-          }
-          
-          console.log(`🔔 Added geofence alert to alerts array. Total alerts: ${alerts.length}`);
-          console.log(`📍 Geofence Alert details:`, JSON.stringify(geofenceAlert, null, 2));
-          
-          // Broadcast geofence alert with complete data for real-time updates (only for active tourists)
-          broadcastToClients({
-            type: "geofence_alert",
-            touristId: Number(id),
-            alert: geofenceAlert,
+        // ✅ FIXED Issue #6: Already checked isActive above (line 740-754), no need to check again
+        alerts.push(geofenceAlert)
+        
+        // Store geofence alert in database for persistence
+        try {
+          const alertDoc = new Alert(geofenceAlert)
+          await alertDoc.save()
+          console.log(`💾 Saved geofence alert to database: ${alertDoc._id}`);
+        } catch (dbError) {
+          console.error('Failed to save geofence alert to database:', dbError)
+        }
+        
+        console.log(`🔔 Added geofence alert to alerts array. Total alerts: ${alerts.length}`);
+        console.log(`📍 Geofence Alert details:`, JSON.stringify(geofenceAlert, null, 2));
+        
+        // Broadcast geofence alert with complete data for real-time updates
+        broadcastToClients({
+          type: "geofence_alert",
+          touristId: Number(id),
+          alert: geofenceAlert,
+          latitude: tourist.displayLatitude,
+          longitude: tourist.displayLongitude,
+          zones: geofenceResult.zones,
+          timestamp: timestamp,
+          alertRequired: geofenceResult.alert_required,
+          tourist: {
+            name: tourist.name,
+            id: Number(id),
             latitude: tourist.displayLatitude,
-            longitude: tourist.displayLongitude,
-            zones: geofenceResult.zones,
-            timestamp: timestamp,
-            alertRequired: geofenceResult.alert_required,
-            tourist: {
-              name: tourist.name,
-              id: Number(id),
-              latitude: tourist.displayLatitude,
-              longitude: tourist.displayLongitude
-            }
-          })
-        } else {
-          console.log(`Skipping geofence alert for inactive/missing tourist ${id}`)
-        }
-
-        // Example: inside zone exit handler
-        if (resolvedAlert) {
-          broadcastToClients({
-            type: "geofence_alert_resolved",
-            severity: "info",
-            message: `Tourist ${tourist.name} left the zone, alert resolved`,
-            touristId: tourist.blockchainId,
-            timestamp: new Date().toISOString(),
-            source: "zone_exit"
-          })
-        }
+            longitude: tourist.displayLongitude
+          }
+        })
+        
+        // ✅ FIXED Issue #15: Zone exit detection is handled automatically by geoFencingService
+        // processZoneExit() marks alerts as resolved when tourist leaves the zone
       }
     } catch (geoError) {
       console.error('Geofencing check error:', geoError)
@@ -1023,6 +996,7 @@ app.post("/api/tourists/:id/sos", auditSOS, async (req, res) => {
       console.log(`🚨 Enqueued SOS TX job ${txJobId} for tourist ${id}`)
     }
 
+    // ✅ FIXED Issue #12: Only store SOS in database, not in-memory
     // Create SOS alert object
     const sosAlert = {
       touristId: Number(id),
@@ -1038,12 +1012,7 @@ app.post("/api/tourists/:id/sos", auditSOS, async (req, res) => {
       }
     }
     
-    // Add to alerts array for analytics and recent alerts
-    alerts.push(sosAlert)
-    console.log(`🔔 Added SOS alert to alerts array. Total alerts: ${alerts.length}`);
-    console.log(`📝 SOS Alert details:`, JSON.stringify(sosAlert, null, 2));
-    
-    // Store SOS alert in database for persistent analytics
+    // Store SOS alert in database ONLY (not in-memory to avoid duplication)
     try {
       const alertDoc = new Alert(sosAlert)
       await alertDoc.save()
@@ -1341,6 +1310,60 @@ app.get("/api/tourists/:id/recent-ticks", (req, res) => {
   res.json({ success: true, ticks: recentTicks.get(id) || [] })
 })
 
+// Mark alert as handled (admin can manually dismiss)
+app.post("/api/alerts/:alertId/handle", authenticateJWT, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const { alertId } = req.params
+    const { alertType } = req.body
+    
+    // Handle geofence alerts
+    if (alertType === 'geofence_alert') {
+      const geofenceAlert = await GeofenceAlert.findById(alertId)
+      if (geofenceAlert) {
+        geofenceAlert.status = 'resolved'
+        geofenceAlert.exitTime = new Date()
+        geofenceAlert.lastUpdated = new Date()
+        await geofenceAlert.save()
+        console.log(`✅ Admin marked geofence alert ${alertId} as handled`)
+        return res.json({ success: true, message: 'Geofence alert marked as handled' })
+      }
+    }
+    
+    // Handle SOS alerts (mark in database)
+    if (alertType === 'sos_alert') {
+      const sosAlert = await Alert.findById(alertId)
+      if (sosAlert) {
+        sosAlert.handled = true
+        await sosAlert.save()
+        console.log(`✅ Admin marked SOS alert ${alertId} as handled`)
+        return res.json({ success: true, message: 'SOS alert marked as handled' })
+      }
+    }
+    
+    // Handle other alerts from Alert collection
+    const alert = await Alert.findById(alertId)
+    if (alert) {
+      alert.handled = true
+      await alert.save()
+      console.log(`✅ Admin marked alert ${alertId} as handled`)
+      return res.json({ success: true, message: 'Alert marked as handled' })
+    }
+    
+    // Handle in-memory alerts (anomalies)
+    const inMemoryIndex = alerts.findIndex(a => a._id === alertId)
+    if (inMemoryIndex !== -1) {
+      alerts.splice(inMemoryIndex, 1)
+      console.log(`✅ Admin dismissed in-memory alert ${alertId}`)
+      return res.json({ success: true, message: 'Alert dismissed' })
+    }
+    
+    res.status(404).json({ success: false, error: 'Alert not found' })
+  } catch (error) {
+    console.error('Mark alert handled error:', error)
+    res.status(500).json({ success: false, error: error.message })
+  }
+})
+
 // Return latest alerts but filter out those whose tourist is no longer active
 app.get('/api/alerts', authenticateJWT, async (req, res) => {
   try {
@@ -1352,6 +1375,10 @@ app.get('/api/alerts', authenticateJWT, async (req, res) => {
       .limit(parseInt(limit))
       .lean();
     
+    // Get list of active tourists to filter all alerts
+    const activeTourists = await Tourist.find({ isActive: true }).select('blockchainId sosActive').lean()
+    const activeTouristIds = new Set(activeTourists.map(t => t.blockchainId))
+    
     // Anomalies
     const dbAnomalies = await AnomalyDetection.find().sort({ createdAt: -1 }).limit(parseInt(limit)).lean();
     const mappedAnomalies = dbAnomalies.map(a => ({
@@ -1362,51 +1389,53 @@ app.get('/api/alerts', authenticateJWT, async (req, res) => {
       timestamp: a.createdAt.toISOString()
     }));
     
-    // Geofence
-    const geofenceAlerts = await GeofenceAlert.find({ status: 'active' }).sort({ entryTime: -1 }).limit(parseInt(limit)).lean();
-    const mappedGeofence = geofenceAlerts.map(a => ({
-      touristId: a.touristId,
-      type: 'geofence_alert',
-      severity: a.severity,
-      message: a.message,
-      timestamp: a.entryTime.toISOString()
-    }));
+    // Geofence - only show alerts for active tourists still in zones
+    const geofenceAlerts = await GeofenceAlert.find({ 
+      status: 'active',
+      exitTime: null
+    }).sort({ entryTime: -1 }).limit(parseInt(limit)).lean();
     
-    // SOS - get current active SOS from tourists (for real-time status)
-    const sosTourists = await Tourist.find({ sosActive: true }).limit(parseInt(limit)).lean();
-    const mappedSOS = sosTourists.map(t => ({
-      touristId: t.blockchainId,
-      type: 'sos_alert',
-      severity: 'critical',
-      message: `SOS currently active for ${t.name}`,
-      timestamp: t.updatedAt.toISOString()
-    }));
+    const mappedGeofence = geofenceAlerts
+      .filter(a => activeTouristIds.has(a.touristId))
+      .map(a => ({
+        _id: a._id,
+        touristId: a.touristId,
+        type: 'geofence_alert',
+        severity: a.severity,
+        message: a.message,
+        timestamp: a.entryTime.toISOString()
+      }));
     
-    // Get list of active tourists to filter alerts
-    const activeTourists = await Tourist.find({ isActive: true }).select('blockchainId sosActive').lean()
-    const activeTouristIds = new Set(activeTourists.map(t => t.blockchainId))
+    // ✅ FIXED Issue #12: Show current SOS OR historical, not both
     const sosActiveTouristIds = new Set(activeTourists.filter(t => t.sosActive).map(t => t.blockchainId))
     
-    // Combine all alerts: persistent alerts from DB + other sources + in-memory alerts
-    const allAlerts = [...dbAlerts, ...alerts, ...mappedAnomalies, ...mappedGeofence, ...mappedSOS]
-      .filter(alert => {
-        // Only include alerts from active tourists
-        if (!activeTouristIds.has(alert.touristId)) {
-          return false
-        }
-        
-        // For SOS alerts, only show if tourist currently has active SOS
-        if (alert.type === 'sos_alert') {
-          return sosActiveTouristIds.has(alert.touristId)
-        }
-        
-        return true
-      })
+    // Current active SOS from tourist status
+    const currentActiveSOS = activeTourists
+      .filter(t => t.sosActive)
+      .map(t => ({
+        touristId: t.blockchainId,
+        type: 'sos_alert',
+        severity: 'critical',
+        message: `SOS currently active`,
+        timestamp: new Date().toISOString()
+      }));
+    
+    // Historical SOS from DB - only for tourists without active SOS
+    const historicalSOS = dbAlerts.filter(alert => 
+      alert.type === 'sos_alert' && !sosActiveTouristIds.has(alert.touristId)
+    );
+    
+    // Other DB alerts (not SOS)
+    const otherDBAlerts = dbAlerts.filter(alert => alert.type !== 'sos_alert');
+    
+    // Combine: current SOS + historical SOS + other alerts
+    const allAlerts = [...currentActiveSOS, ...historicalSOS, ...otherDBAlerts, ...alerts, ...mappedAnomalies, ...mappedGeofence]
+      .filter(alert => activeTouristIds.has(alert.touristId))
       .filter((alert, index, self) => {
-        // Remove duplicates based on touristId, type, and approximate timestamp
-        const key = `${alert.touristId}-${alert.type}-${Math.floor(new Date(alert.timestamp).getTime() / 60000)}`
+        // Deduplicate by touristId, type, 5-min window
+        const key = `${alert.touristId}-${alert.type}-${Math.floor(new Date(alert.timestamp).getTime() / 300000)}`
         return index === self.findIndex(a => 
-          `${a.touristId}-${a.type}-${Math.floor(new Date(a.timestamp).getTime() / 60000)}` === key
+          `${a.touristId}-${a.type}-${Math.floor(new Date(a.timestamp).getTime() / 300000)}` === key
         )
       })
       .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
@@ -1967,6 +1996,10 @@ setInterval(async () => {
   }
 }, 24 * 60 * 60 * 1000) // Run every 24 hours instead of every hour
 
+// ✅ FIXED Issue #13: Track last alert time to prevent duplicates
+const lastAnomalyAlertTime = new Map(); // key: "touristId-anomalyType"
+const ANOMALY_ALERT_COOLDOWN_MS = 10 * 60 * 1000; // 10 min cooldown
+
 // Lightweight periodic anomaly scan using in-memory ticks
 setInterval(() => {
   try {
@@ -1991,13 +2024,25 @@ setInterval(() => {
       const lastTs = new Date(last.timestamp).getTime()
       // Communication loss
       if (now - lastTs > COMM_LOSS_MS) {
-        alerts.push({
-          touristId: tid,
-          type: 'communication_loss',
-          severity: 'warn',
-          message: 'No location update for >20 minutes',
-          timestamp: new Date().toISOString()
-        })
+        const alertKey = `${tid}-communication_loss`
+        const lastAlertTime = lastAnomalyAlertTime.get(alertKey) || 0
+        
+        if (now - lastAlertTime > ANOMALY_ALERT_COOLDOWN_MS) {
+          const alert = {
+            touristId: tid,
+            type: 'communication_loss',
+            severity: 'warn',
+            message: 'No location update for >20 minutes',
+            timestamp: new Date().toISOString()
+          }
+          alerts.push(alert)
+          lastAnomalyAlertTime.set(alertKey, now)
+          
+          broadcastToClients({
+            type: 'anomaly_alert',
+            alert: alert
+          })
+        }
         continue
       }
       // Inactivity: minimal movement over 30 minutes
@@ -2012,24 +2057,30 @@ setInterval(() => {
           if (moved > MOVEMENT_THRESHOLD_METERS) break
         }
         if (moved <= MOVEMENT_THRESHOLD_METERS) {
-          const alert = {
-            touristId: tid,
-            type: 'prolonged_inactivity',
-            severity: 'warn',
-            message: 'Low movement over last 30 minutes',
-            timestamp: new Date().toISOString()
-          }
-          alerts.push(alert)
+          const alertKey = `${tid}-prolonged_inactivity`
+          const lastAlertTime = lastAnomalyAlertTime.get(alertKey) || 0
           
-          // Broadcast inactivity alert to all connected clients
-          broadcastToClients({
-            type: 'anomaly_alert',
-            alert: alert
-          })
+          if (now - lastAlertTime > ANOMALY_ALERT_COOLDOWN_MS) {
+            const alert = {
+              touristId: tid,
+              type: 'prolonged_inactivity',
+              severity: 'warn',
+              message: 'Low movement over last 30 minutes',
+              timestamp: new Date().toISOString()
+            }
+            alerts.push(alert)
+            lastAnomalyAlertTime.set(alertKey, now)
+            
+            // Broadcast inactivity alert to all connected clients
+            broadcastToClients({
+              type: 'anomaly_alert',
+              alert: alert
+            })
+          }
         }
       }
       // Keep alerts list from growing unbounded
-      if (alerts.length > 5000) alerts.splice(0, alerts.length - 4000)
+      if (alerts.length > 100) alerts.splice(0, alerts.length - 50)
     }
   } catch (e) {
     console.error('Anomaly scan error:', e.message)
@@ -2059,49 +2110,59 @@ blockchainStatusTracker.onStatusChange((event) => {
   })
 })
 
-// Periodic geofencing check for all active tourists
+// ✅ FIXED Issue #5: Removed duplicate periodic geofencing check
+// Geofencing is already checked in real-time during location updates (line 816-914)
+// Periodic checks create duplicate alerts and waste resources
+
+// ✅ NEW: Automatic cleanup of stale geofence alerts (tourists who exited zones)
 setInterval(async () => {
   try {
     if (!isMongoConnected()) return
     
     const GeoFencingService = require('./services/geoFencingService')
-    const tourists = await Tourist.find({ isActive: true }).limit(100)
     
-    for (const tourist of tourists) {
-      if (!tourist.latitude || !tourist.longitude) continue
+    // Get all active geofence alerts
+    const activeAlerts = await GeofenceAlert.find({ 
+      status: 'active',
+      exitTime: null 
+    })
+    
+    if (activeAlerts.length === 0) return
+    
+    console.log(`🧹 Checking ${activeAlerts.length} active geofence alerts for stale entries...`)
+    
+    // Get all tourists
+    const tourists = await Tourist.find({ isActive: true })
+    const touristMap = new Map(tourists.map(t => [t.blockchainId, t]))
+    
+    for (const alert of activeAlerts) {
+      const tourist = touristMap.get(alert.touristId)
       
-      try {
-        const geofenceResult = await GeoFencingService.checkTouristLocation(
-          tourist.blockchainId,
-          tourist.latitude,
-          tourist.longitude,
-          tourist.name || 'Unknown Tourist'
-        )
-        
-        if (geofenceResult.isInZone && geofenceResult.alert_required) {
-          console.log(`🚨 Periodic check: Tourist ${tourist.blockchainId} (${tourist.name}) in high-risk zone`)
-          
-          // Broadcast geofence alert via WebSocket
-          broadcastToClients({
-            type: 'geofence_alert',
-            touristId: tourist.blockchainId,
-            tourist: tourist,
-            zones: geofenceResult.zones,
-            alertRequired: geofenceResult.alert_required,
-            timestamp: new Date().toISOString(),
-            source: 'periodic_check',
-            severity: 'warning',
-            message: `Tourist ${tourist.name} entered high-risk zone ${geofenceResult.zones.map(z => z.name).join(", ")}`
-          })
-        }
-      } catch (geoError) {
-        console.error(`Geofencing periodic check error for tourist ${tourist.blockchainId}:`, geoError.message)
+      // If tourist no longer exists or is inactive, resolve alert
+      if (!tourist) {
+        console.log(`✅ Resolving alert for inactive tourist ${alert.touristId}`)
+        alert.status = 'resolved'
+        alert.exitTime = new Date()
+        alert.lastUpdated = new Date()
+        await alert.save()
+        continue
       }
+      
+      // Check if tourist is still in the zone
+      const result = await GeoFencingService.checkTouristLocation(
+        tourist.blockchainId,
+        tourist.latitude,
+        tourist.longitude,
+        tourist.name
+      )
+      
+      // If not in any zone or not in the specific zone, processZoneExit was called
+      // The geoFencingService handles marking as resolved automatically
     }
   } catch (error) {
-    console.error('Periodic geofencing check error:', error)
+    console.error('Stale geofence alert cleanup error:', error)
   }
-}, 2 * 60 * 1000) // every 2 minutes
+}, 5 * 60 * 1000) // Check every 5 minutes
 
 // Error handling middleware
 app.use((error, req, res, next) => {
@@ -2121,7 +2182,7 @@ process.on("SIGINT", () => {
 // Initialize and start server
 async function startServer() {
   try {
-    // 1. Connect to MongoDB first
+    // 1. Connect to MongoDB first (single connection point)
     await mongoose.connect(MONGODB_URI, {
       serverSelectionTimeoutMS: 30000,
       socketTimeoutMS: 0,
@@ -2133,6 +2194,7 @@ async function startServer() {
       retryReads: true,
       heartbeatFrequencyMS: 10000,
     });
+    mongoConnected = true;
     console.log("✅ Connected to MongoDB Atlas successfully");
 
     // 2. Ensure Mongo indexes + seed data
@@ -2142,6 +2204,28 @@ async function startServer() {
 
     // 3. Initialize blockchain / IoT services AFTER DB is ready
     await initServices();
+    
+    // 3.5. Immediately cleanup expired tourists on startup
+    console.log('🧹 Checking for expired tourists...');
+    try {
+      const expiredTourists = await Tourist.find({
+        tripEnd: { $lt: new Date() },
+        isActive: true
+      });
+      
+      if (expiredTourists.length > 0) {
+        console.log(`Found ${expiredTourists.length} expired tourists, deactivating...`);
+        for (const tourist of expiredTourists) {
+          tourist.isActive = false;
+          await tourist.save();
+          console.log(`✅ Deactivated: ${tourist.name} (trip ended: ${tourist.tripEnd})`);
+        }
+      } else {
+        console.log('✅ No expired tourists found');
+      }
+    } catch (cleanupError) {
+      console.error('⚠️  Startup cleanup error:', cleanupError);
+    }
 
     // 4. Start server
     server.listen(PORT, "0.0.0.0", () => {
