@@ -314,6 +314,7 @@ const SimulationEngine = require("./services/simulationEngine")
 const WalletQueueService = require("./services/walletQueue")
 const WalletPoolService = require("./services/walletPool")
 const TXQueueService = require("./services/txQueue")
+const blockchainStatusTracker = require("./services/blockchainStatus")
 const { auditRegistration, auditSOS, auditWalletRelease, auditPIIAccess, getAuditLogs } = require("./middleware/audit")
 // OLD GEOFENCING - Use routes instead of service
 // const { geofenceService, GeofenceZone } = require("./services/geofence")
@@ -333,7 +334,15 @@ async function initServices() {
     // Initialize blockchain service
     blockchainService = new BlockchainService()
     const initialized = await blockchainService.initialize()
+    
+    // Initialize wallet pool service BEFORE connecting to blockchain
+    walletPool = new WalletPoolService()
+    await walletPool.initialize()
+    console.log("Wallet pool service initialized")
+    
+    // Connect blockchain service to wallet pool
     if (initialized) {
+      blockchainService.setWalletPool(walletPool)
       console.log("Blockchain service initialized successfully")
 
       // Get contract info
@@ -353,10 +362,7 @@ async function initServices() {
     walletQueue = new WalletQueueService()
     console.log("Wallet queue service initialized")
 
-    // Initialize wallet pool service
-    walletPool = new WalletPoolService()
-    await walletPool.initialize()
-    console.log("Wallet pool service initialized")
+    // Wallet pool already initialized above (before blockchain connection)
 
     // Initialize TX queue service
     txQueue = new TXQueueService()
@@ -439,8 +445,8 @@ const touristSchema = new mongoose.Schema({
   displayLongitude: { type: Number, default: 92.9376 },
   sosActive: { type: Boolean, default: false },
   isActive: { type: Boolean, default: true },
-  // Source of last known location: 'simulation' | 'device'
-  locationSource: { type: String, enum: ['simulation', 'device'], default: 'simulation' },
+  // Source of last known location: 'simulation' | 'device' | 'initial'
+  locationSource: { type: String, enum: ['simulation', 'device', 'initial'], default: 'initial' },
   deviceTracked: { type: Boolean, default: false },
   lastDeviceFixAt: { type: Date, default: null },
   assignedWallet: {
@@ -461,7 +467,10 @@ const touristSchema = new mongoose.Schema({
       triedAt: { type: [Date], default: [] },
     },
   },
-  flags: { simulated: { type: Boolean, default: false } },
+  flags: { 
+    simulated: { type: Boolean, default: false },
+    usedFallbackId: { type: Boolean, default: false } // True if blockchain was unavailable during registration
+  },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 })
@@ -531,54 +540,42 @@ app.post("/api/tourists/register", auditRegistration, async (req, res) => {
     const tripStartTimestamp = Math.floor(new Date(tripStart).getTime() / 1000)
     const tripEndTimestamp = Math.floor(new Date(tripEnd).getTime() / 1000)
 
-    // Register on blockchain using the assigned wallet
+    // Register on blockchain using the assigned wallet INDEX (not private key!)
     let blockchainResult = { success: false, touristId: 0, transactionHash: null }
+    let usedFallbackId = false
     
-    if (blockchainService && blockchainService.contract) {
-      // Create a temporary wallet for this transaction
-      const tempWallet = new ethers.Wallet(assignedWallet.privateKey, blockchainService.provider)
-      const tempContract = new ethers.Contract(
-        blockchainService.contractAddress, 
-        blockchainService.contractABI, 
-        tempWallet
-      )
-
+    if (blockchainService && blockchainService.contract && blockchainStatusTracker.getStatus().isAvailable) {
       try {
-        const tx = await tempContract.registerTourist(
+        // ✅ FIXED: Use wallet index instead of exposing private key
+        blockchainResult = await blockchainService.registerTouristWithWallet(
+          assignedWallet.index,  // Pass index, not private key
           name,
           aadharOrPassport,
           tripStartTimestamp,
           tripEndTimestamp,
-          emergencyContact,
-          {
-            gasLimit: 500000,
-            gasPrice: ethers.parseUnits("20", "gwei")
-          }
+          emergencyContact
         )
-
-        const receipt = await tx.wait()
-
-        // Extract tourist ID from event
-        const event = receipt.logs.find((log) => {
-          try {
-            const parsed = tempContract.interface.parseLog(log)
-            return parsed.name === "TouristRegistered"
-          } catch {
-            return false
-          }
-        })
-
-        if (event) {
-          const parsed = tempContract.interface.parseLog(event)
-          blockchainResult = {
-            success: true,
-            touristId: Number(parsed.args[0]),
-            transactionHash: receipt.hash,
-          }
+        
+        if (!blockchainResult.success) {
+          console.error("❌ Blockchain registration failed:", blockchainResult.error)
+          blockchainStatusTracker.markUnavailable(new Error(blockchainResult.error))
         }
       } catch (blockchainError) {
-        console.log("Blockchain registration failed, continuing with database only:", blockchainError.message)
+        console.error("❌ Blockchain registration failed:", blockchainError.message)
+        blockchainStatusTracker.markUnavailable(blockchainError)
       }
+    }
+
+    // Generate fallback ID if blockchain failed or unavailable
+    if (!blockchainResult.success) {
+      const fallbackId = blockchainStatusTracker.generateFallbackId({
+        name,
+        aadharOrPassport,
+        tripStart
+      })
+      blockchainResult.touristId = fallbackId
+      usedFallbackId = true
+      console.warn(`⚠️  Using fallback ID ${fallbackId} - blockchain is unavailable`)
     }
 
     // Resolve itinerary coordinates (if names only)
@@ -595,7 +592,7 @@ app.post("/api/tourists/register", auditRegistration, async (req, res) => {
 
     // Save to MongoDB
     const tourist = new Tourist({
-      blockchainId: blockchainResult.touristId || Math.floor(Math.random() * 1000000), // Fallback ID if blockchain fails
+      blockchainId: blockchainResult.touristId, // Uses blockchain ID or deterministic fallback ID
       walletAddress: assignedWallet.address,
       name,
       aadharOrPassport,
@@ -614,8 +611,11 @@ app.post("/api/tourists/register", auditRegistration, async (req, res) => {
       // Set actual coordinates for immediate display
       latitude: (resolvedItinerary[0]?.lat ?? 26.2006),
       longitude: (resolvedItinerary[0]?.lng ?? 92.9376),
-      locationSource: 'device', // 🔥 CHANGED: Expect real device locations
-      flags: { simulated: false }, // 🔥 CHANGED: Mark as real tourist
+      locationSource: 'initial', // 🔥 FIXED: Mark as initial until first GPS update
+      flags: { 
+        simulated: false, // 🔥 CHANGED: Mark as real tourist
+        usedFallbackId: usedFallbackId // Track if blockchain was unavailable
+      },
       assignedWallet: {
         address: assignedWallet.address,
         index: assignedWallet.index,
@@ -682,6 +682,11 @@ app.post("/api/tourists/register", auditRegistration, async (req, res) => {
         tripEnd: tourist.tripEnd,
         transactionHash: blockchainResult.transactionHash,
       },
+      blockchain: {
+        available: blockchainStatusTracker.getStatus().isAvailable,
+        usedFallbackId: usedFallbackId,
+        warning: usedFallbackId ? "Blockchain unavailable - using temporary ID. Tourist will be synced when blockchain is restored." : null
+      }
     })
   } catch (error) {
     console.error("Registration error:", error)
@@ -1134,8 +1139,27 @@ app.get("/api/wallet-queue/status", (req, res) => {
 // Get wallet pool status
 app.get("/api/wallet-pool/status", (req, res) => {
   try {
-    const status = walletPool ? walletPool.getPoolStats() : { total: 0, available: 0, assigned: 0, assignedWallets: [] }
-    res.json({ success: true, status })
+    if (!walletPool) {
+      return res.json({ success: true, status: { total: 0, available: 0, assigned: 0, assignedWallets: [] } })
+    }
+    
+    const stats = walletPool.getPoolStats()
+    const assignedWallets = walletPool.getActiveAssignments().map(wallet => ({
+      index: wallet.index,
+      address: wallet.address,
+      status: 'assigned',
+      assignedToTouristId: wallet.touristId,
+      assignedAt: wallet.assignedAt,
+      expiresAt: wallet.expiresAt
+    }))
+    
+    res.json({ 
+      success: true, 
+      status: { 
+        ...stats, 
+        assignedWallets 
+      } 
+    })
   } catch (error) {
     console.error("Wallet pool status error:", error)
     res.status(500).json({ error: "Failed to get wallet pool status" })
@@ -1145,11 +1169,129 @@ app.get("/api/wallet-pool/status", (req, res) => {
 // Get TX queue status
 app.get("/api/tx-queue/status", (req, res) => {
   try {
-    const status = txQueue ? txQueue.getQueueStatus() : { total: 0, pending: 0, sent: 0, failed: 0, jobs: [] }
-    res.json({ success: true, status })
+    if (!txQueue) {
+      return res.json({ success: true, status: { total: 0, pending: 0, sent: 0, failed: 0, jobs: [] } })
+    }
+    
+    const queueStatus = txQueue.getQueueStatus()
+    const jobs = txQueue.queue.map(job => ({
+      id: job.id,
+      touristId: job.data.touristId,
+      walletIndex: job.data.walletIndex,
+      txType: job.data.type,
+      payload: job.data.payload,
+      evidenceHash: job.data.evidenceHash,
+      status: job.status,
+      attempts: job.attempts,
+      lastError: job.error,
+      txHash: job.result?.transactionHash || null,
+      createdAt: job.createdAt,
+      updatedAt: job.lastAttempt
+    }))
+    
+    res.json({ 
+      success: true, 
+      status: { 
+        ...queueStatus,
+        sent: queueStatus.completed, // Map 'completed' to 'sent' for frontend
+        jobs 
+      } 
+    })
   } catch (error) {
     console.error("TX queue status error:", error)
     res.status(500).json({ error: "Failed to get TX queue status" })
+  }
+})
+
+// Get specific TX job status
+app.get("/api/tx-queue/job/:id", authenticateJWT, authorizeRole(['admin']), (req, res) => {
+  try {
+    if (!txQueue) {
+      return res.status(503).json({ error: "TX queue service not available" })
+    }
+    
+    const job = txQueue.getTransaction(req.params.id)
+    if (!job) {
+      return res.status(404).json({ error: "Job not found" })
+    }
+    
+    res.json({ success: true, job })
+  } catch (error) {
+    console.error("Get TX job error:", error)
+    res.status(500).json({ error: "Failed to get job details" })
+  }
+})
+
+// Get TX jobs for a tourist
+app.get("/api/tx-queue/tourist/:id", authenticateJWT, authorizeRole(['admin']), (req, res) => {
+  try {
+    if (!txQueue) {
+      return res.status(503).json({ error: "TX queue service not available" })
+    }
+    
+    const jobs = txQueue.getJobsForTourist(Number(req.params.id))
+    res.json({ success: true, jobs, count: jobs.length })
+  } catch (error) {
+    console.error("Get tourist TX jobs error:", error)
+    res.status(500).json({ error: "Failed to get tourist jobs" })
+  }
+})
+
+// Retry a failed TX job
+app.post("/api/tx-queue/job/:id/retry", authenticateJWT, authorizeRole(['admin']), (req, res) => {
+  try {
+    if (!txQueue) {
+      return res.status(503).json({ error: "TX queue service not available" })
+    }
+    
+    const result = txQueue.retryTransaction(req.params.id)
+    if (result.success) {
+      res.json(result)
+    } else {
+      res.status(400).json(result)
+    }
+  } catch (error) {
+    console.error("Retry TX job error:", error)
+    res.status(500).json({ error: "Failed to retry job" })
+  }
+})
+
+// Get blockchain status
+app.get("/api/blockchain/status", (req, res) => {
+  try {
+    const status = blockchainService ? blockchainService.getStatus() : {
+      initialized: false,
+      isAvailable: false,
+      lastCheck: null,
+      failureCount: 0,
+      lastError: "Blockchain service not initialized"
+    }
+    res.json({ success: true, status })
+  } catch (error) {
+    console.error("Blockchain status error:", error)
+    res.status(500).json({ error: "Failed to get blockchain status" })
+  }
+})
+
+// Manual blockchain health check (admin only)
+app.post("/api/blockchain/health-check", authenticateJWT, authorizeRole(['admin']), async (req, res) => {
+  try {
+    if (!blockchainService) {
+      return res.json({ success: false, message: "Blockchain service not initialized" })
+    }
+    
+    const isHealthy = await blockchainService.healthCheck()
+    const status = blockchainService.getStatus()
+    
+    res.json({ 
+      success: true, 
+      healthy: isHealthy,
+      status,
+      message: isHealthy ? "Blockchain is available" : "Blockchain is unavailable"
+    })
+  } catch (error) {
+    console.error("Blockchain health check error:", error)
+    res.status(500).json({ error: "Failed to perform health check" })
   }
 })
 
@@ -1724,17 +1866,53 @@ setInterval(async () => {
           iotSimulation.removeTouristFromSimulation(tourist.blockchainId)
         }
 
-        // Release wallet back to queue
-        if (walletQueue && tourist.walletAddress) {
-          walletQueue.releaseWallet(tourist.walletAddress)
-        }
-
-        // Delete from blockchain using service
+        // ✅ FIXED Issue #14: Delete from blockchain FIRST, then release wallet
+        let blockchainDeleted = false
         if (blockchainService && blockchainService.contract) {
           const blockchainResult = await blockchainService.deleteTourist(tourist.blockchainId)
-          if (!blockchainResult.success) {
-            console.log(`Blockchain cleanup failed for tourist ${tourist.blockchainId}:`, blockchainResult.error)
+          if (blockchainResult.success) {
+            blockchainDeleted = true
+            console.log(`✅ Blockchain deletion successful for tourist ${tourist.blockchainId}`)
+          } else {
+            console.log(`⚠️  Blockchain cleanup failed for tourist ${tourist.blockchainId}:`, blockchainResult.error)
           }
+        } else {
+          console.log(`⚠️  Blockchain service unavailable, skipping on-chain deletion for tourist ${tourist.blockchainId}`)
+        }
+
+        // Only release wallet AFTER blockchain deletion succeeds (or if blockchain unavailable)
+        if (blockchainDeleted || !blockchainService || !blockchainService.contract) {
+          // Check if wallet has pending TX jobs
+          const walletIndex = tourist.assignedWallet?.index
+          if (walletIndex !== null && walletIndex !== undefined) {
+            if (txQueue && !txQueue.canReleaseWallet(walletIndex)) {
+              console.log(`⚠️  Cannot release wallet ${walletIndex} - has pending transactions`)
+            } else if (walletPool) {
+              const released = walletPool.releaseWallet(walletIndex)
+              if (released) {
+                console.log(`✅ Released wallet ${walletIndex} back to pool`)
+                
+                // Update DB
+                await WalletPool.findOneAndUpdate(
+                  { index: walletIndex },
+                  {
+                    status: 'available',
+                    assignedToTouristId: null,
+                    assignedAt: null,
+                    expiresAt: null,
+                    updatedAt: new Date()
+                  }
+                )
+              }
+            }
+          }
+          
+          // Legacy: Also release from old walletQueue if address exists
+          if (walletQueue && tourist.walletAddress) {
+            walletQueue.releaseWallet(tourist.walletAddress)
+          }
+        } else {
+          console.log(`⚠️  Wallet NOT released for tourist ${tourist.blockchainId} - blockchain deletion failed`)
         }
 
         // Mark as inactive in MongoDB
@@ -1857,6 +2035,29 @@ setInterval(() => {
     console.error('Anomaly scan error:', e.message)
   }
 }, 60 * 1000) // every minute
+
+// Periodic blockchain health check
+setInterval(async () => {
+  try {
+    if (blockchainService) {
+      await blockchainService.healthCheck()
+    }
+  } catch (error) {
+    console.error('Periodic blockchain health check error:', error)
+  }
+}, 2 * 60 * 1000) // Every 2 minutes
+
+// Listen to blockchain status changes and broadcast to clients
+blockchainStatusTracker.onStatusChange((event) => {
+  console.log('Broadcasting blockchain status change:', event.type)
+  broadcastToClients({
+    type: 'blockchain_status_change',
+    status: event.type,
+    error: event.error || null,
+    timestamp: event.timestamp,
+    isAvailable: event.type === 'blockchain_available'
+  })
+})
 
 // Periodic geofencing check for all active tourists
 setInterval(async () => {

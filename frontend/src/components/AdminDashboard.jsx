@@ -675,30 +675,26 @@ const AdminDashboard = () => {
                   {t('analytics')}
                 </div>
               </button>
-              {/* Hidden: Wallet Pool tab - keeping functionality but hiding from UI */}
               <button
                 onClick={() => setActiveTab("wallet-pool")}
-                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors hidden ${
+                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
                   activeTab === "wallet-pool"
                     ? "border-emerald-500 text-emerald-600"
                     : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"
                 }`}
-                style={{ display: 'none' }}
               >
                 <div className="flex items-center gap-2">
                   <Shield className="w-4 h-4" />
                   Wallet Pool
                 </div>
               </button>
-              {/* Hidden: TX Queue tab - keeping functionality but hiding from UI */}
               <button
                 onClick={() => setActiveTab("tx-queue")}
-                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors hidden ${
+                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
                   activeTab === "tx-queue"
                     ? "border-emerald-500 text-emerald-600"
                     : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"
                 }`}
-                style={{ display: 'none' }}
               >
                 <div className="flex items-center gap-2">
                   <Activity className="w-4 h-4" />

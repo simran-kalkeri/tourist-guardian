@@ -15,7 +15,7 @@ const AdminTxQueue = () => {
   const [filter, setFilter] = useState('all')
   const [searchTerm, setSearchTerm] = useState('')
 
-  const API_BASE = process.env.REACT_APP_API_BASE_URL || 'http://10.1.1.0:5000'
+  const API_BASE = process.env.REACT_APP_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:5000`
 
   const fetchTxQueueStatus = async () => {
     try {

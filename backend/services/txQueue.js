@@ -227,6 +227,45 @@ class TXQueueService {
     return this.queue.find(tx => tx.id === txId)
   }
 
+  // Get all jobs for a specific wallet index
+  getJobsForWallet(walletIndex) {
+    return this.queue.filter(tx => tx.data.walletIndex === walletIndex)
+  }
+
+  // Get all jobs for a specific tourist
+  getJobsForTourist(touristId) {
+    return this.queue.filter(tx => tx.data.touristId === touristId)
+  }
+
+  // Check if wallet can be released (no pending transactions)
+  canReleaseWallet(walletIndex) {
+    const walletJobs = this.getJobsForWallet(walletIndex)
+    return !walletJobs.some(job => job.status === 'pending' || job.status === 'processing')
+  }
+
+  // Retry a failed transaction
+  retryTransaction(txId) {
+    const tx = this.getTransaction(txId)
+    if (!tx) {
+      return { success: false, error: 'Transaction not found' }
+    }
+    
+    if (tx.status !== 'failed') {
+      return { success: false, error: 'Can only retry failed transactions' }
+    }
+    
+    // Reset transaction for retry
+    tx.status = 'pending'
+    tx.attempts = 0
+    tx.error = null
+    tx.lastAttempt = null
+    this.stats.failed--
+    this.stats.pending++
+    
+    console.log(`Transaction ${txId} reset for retry`)
+    return { success: true, message: 'Transaction queued for retry' }
+  }
+
   // Clean up old completed/failed transactions
   cleanup(maxAgeHours = 24) {
     const cutoffTime = new Date(Date.now() - (maxAgeHours * 60 * 60 * 1000))
