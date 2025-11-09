@@ -3,14 +3,11 @@ import { View, Text, TextInput, Button, Alert, ScrollView, Image, TouchableOpaci
 import { Platform } from 'react-native'
 import * as ImagePicker from 'expo-image-picker'
 
-// Prefer env at build time for Expo Go: set EXPO_PUBLIC_API_BASE_URL in app config
-// Fallback to common emulator IPs, else require user LAN IP
-const API_BASE =
-  process.env.EXPO_PUBLIC_API_BASE_URL ||
-  (Platform.OS === 'android' ? 'http://10.1.21.47:5000' : 'http://127.0.0.1:5000')
+// Central API config
+import { API_BASE_URL } from '../config'
 
-// Face verification API endpoint
-const FACE_VERIFICATION_API = 'http://10.1.24.194:8000/verify-text'
+// Face verification API endpoint (proxied via backend to keep API key secret)
+const FACE_VERIFICATION_API = `${API_BASE_URL}/api/face/verify`
 
 export default function RegistrationScreen({ navigation }) {
   const [name, setName] = useState('')
@@ -58,6 +55,8 @@ export default function RegistrationScreen({ navigation }) {
 
   // Face verification functions
   const takePicture = async () => {
+    console.log('🌐 API_BASE_URL:', API_BASE_URL)
+    console.log('🌐 FACE_VERIFICATION_API:', FACE_VERIFICATION_API)
     console.log('📸 takePicture function called - starting face verification process')
     
     try {
@@ -117,58 +116,33 @@ export default function RegistrationScreen({ navigation }) {
       console.log('🔍 Sending image for face verification to:', FACE_VERIFICATION_API)
       console.log('📊 Image data length:', imageBase64?.length || 0, 'characters')
       
-      const formData = new FormData()
-      // 🔥 API expects ref_file and live_file fields
-      const imageFile = {
-        uri: `data:image/jpeg;base64,${imageBase64}`,
-        type: 'image/jpeg',
-        name: 'verification.jpg'
-      }
-      
-      formData.append('ref_file', imageFile)
-      formData.append('live_file', imageFile)
-      
-      console.log('📦 FormData prepared with ref_file and live_file')
-
       const response = await fetch(FACE_VERIFICATION_API, {
         method: 'POST',
-        body: formData,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64, customThreshold: 0.30 }),
         timeout: 30000 // 30 second timeout
       })
 
       console.log('📡 Face verification response status:', response.status)
       
       if (!response.ok) {
-        throw new Error(`Face verification API error: ${response.status}`)
+        const text = await response.text()
+        throw new Error(`Face verification API error: ${response.status} ${text}`)
       }
 
-      // Handle different response types
-      const contentType = response.headers.get('content-type')
-      console.log('📊 Response content type:', contentType)
-      
-      let result
-      if (contentType && contentType.includes('application/json')) {
-        result = await response.json()
-      } else {
-        // Handle non-JSON response (text, image, etc.)
-        const textResponse = await response.text()
-        console.log('📝 Raw API response:', textResponse)
-        
-        // Try to determine verification result from text response
-        const lowerResponse = textResponse.toLowerCase()
-        if (lowerResponse.includes('verified') || lowerResponse.includes('success') || lowerResponse.includes('match')) {
-          result = { verified: true, message: textResponse }
-        } else if (lowerResponse.includes('not found') || lowerResponse.includes('no match') || lowerResponse.includes('failed')) {
-          result = { verified: false, message: textResponse }
-        } else {
-          // Default: assume verification failed for unknown responses
-          result = { verified: false, message: `Unknown response: ${textResponse}` }
-        }
-      }
+      const json = await response.json()
+      const api = json.apiResponse || json
+
+      // Determine verification result from API response
+      const score = typeof api.score === 'number' ? api.score : (typeof api.confidence === 'number' ? api.confidence : undefined)
+      const threshold = typeof api.threshold === 'number' ? api.threshold : 0.30
+      const verified = (api.verified === true) || (api.success === true) || (api.match === true) || (typeof score === 'number' ? score >= threshold : false)
+
+      const result = { verified, message: api.message || (verified ? 'Verified' : 'Not verified'), raw: api }
       
       console.log('🎯 Face verification result:', result)
       
-      if (result.verified === true || result.success === true) {
+      if (verified) {
         setFaceVerified(true)
         Alert.alert(
           '✅ Face Verified Successfully!', 
@@ -227,7 +201,7 @@ export default function RegistrationScreen({ navigation }) {
       }
     }
     try {
-      const res = await fetch(`${API_BASE}/api/tourists/register`, {
+      const res = await fetch(`${API_BASE_URL}/api/tourists/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -250,7 +224,7 @@ export default function RegistrationScreen({ navigation }) {
       navigation.replace('Map', { tourist })
     } catch (e) {
       const hint = e.message.includes('Network request failed')
-        ? `Cannot reach API at ${API_BASE}. Ensure your phone and PC are on the same network and the backend is accessible over LAN (firewall open).`
+        ? `Cannot reach API at ${API_BASE_URL}. Ensure your phone and PC are on the same network and the backend is accessible over LAN (firewall open).`
         : ''
       Alert.alert('Registration failed', `${e.message}${hint ? `\n\n${hint}` : ''}`)
     }

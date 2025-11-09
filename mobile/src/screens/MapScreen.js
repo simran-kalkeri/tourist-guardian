@@ -8,7 +8,7 @@ import { Platform } from 'react-native'
 // Configurable API base for Expo Go; falls back to emulator/localhost
 const API_BASE =
   process.env.EXPO_PUBLIC_API_BASE_URL ||
-  (Platform.OS === 'android' ? 'http://10.1.21.47:5000' : 'http://127.0.0.1:5000')
+  (Platform.OS === 'android' ? 'http://10.1.0.232:5000' : 'http://127.0.0.1:5000')
 let WS_URL
 try {
   const u = new URL(API_BASE)

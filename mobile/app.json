@@ -38,6 +38,9 @@
           "cameraPermission": "Access camera for face verification."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "apiBaseUrl": ""
+    }
   }
 }

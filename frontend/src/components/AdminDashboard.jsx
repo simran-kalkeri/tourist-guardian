@@ -291,19 +291,25 @@ const AdminDashboard = () => {
 
   const resetSOS = async (touristId) => {
     try {
+      console.log('Resetting SOS for tourist:', touristId)
       const response = await fetch(`${apiBase}/api/tourists/${touristId}/reset-sos`, {
         method: "POST",
       })
 
       const result = await response.json()
+      console.log('Reset SOS response:', result)
 
       if (result.success) {
         setTourists((prev) =>
           prev.map((tourist) => (tourist.blockchainId === touristId ? { ...tourist, sosActive: false } : tourist)),
         )
+        alert('SOS reset successfully!')
+      } else {
+        alert('Failed to reset SOS: ' + (result.error || 'Unknown error'))
       }
     } catch (error) {
       console.error("Failed to reset SOS:", error)
+      alert('Failed to reset SOS: ' + error.message)
     }
   }
 

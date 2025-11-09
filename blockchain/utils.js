@@ -307,16 +307,28 @@ class BlockchainService {
         throw new Error("Contract not initialized")
       }
 
+      console.log(`🔄 Attempting to reset SOS for tourist ${touristId}...`)
+      console.log(`Using admin wallet: ${this.adminWallet?.address}`)
+      
       const tx = await this.contract.resetSOS(touristId)
+      console.log(`✅ Transaction sent: ${tx.hash}`)
+      
       const receipt = await tx.wait()
+      console.log(`✅ Transaction confirmed in block ${receipt.blockNumber}`)
 
       return {
         success: true,
         transactionHash: receipt.hash,
       }
     } catch (error) {
-      console.error("Blockchain SOS reset error:", error)
-      return { success: false, error: error.message }
+      console.error("❌ Blockchain SOS reset error:", error)
+      console.error("Error details:", {
+        message: error.message,
+        code: error.code,
+        reason: error.reason,
+        touristId
+      })
+      return { success: false, error: error.message || error.reason || 'Unknown blockchain error' }
     }
   }
 

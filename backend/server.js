@@ -4,6 +4,7 @@ const cors = require("cors")
 const cron = require("node-cron")
 const { ethers } = require("ethers")
 const axios = require("axios")
+const FormData = require("form-data")
 const WebSocket = require("ws")
 const http = require("http")
 require("dotenv").config()
@@ -48,7 +49,8 @@ const app = express()
 const server = http.createServer(app)
 const PORT = process.env.PORT || 5000
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || "http://localhost:8001"
-
+const FACE_VERIFICATION_URL = process.env.FACE_VERIFICATION_URL || "http://10.1.18.234:8001/verify-live-file"
+const FACE_VERIFICATION_API_KEY = process.env.FACE_VERIFICATION_API_KEY || process.env.API_KEY || ""
 // WebSocket Server
 const wss = new WebSocket.Server({ server, path: '/ws' })
 const connectedClients = new Set()
@@ -87,8 +89,8 @@ const broadcastToClients = (data) => {
 
 // Middleware
 app.use(cors())
-app.use(express.json())
-app.use(express.urlencoded({ extended: true }))
+app.use(express.json({ limit: '10mb' })) // Increased limit for face verification images
+app.use(express.urlencoded({ extended: true, limit: '10mb' }))
 
 // Basic health check for connectivity diagnostics
 app.get('/health', (req, res) => {
@@ -115,63 +117,40 @@ app.get('/api/debug/simulation-stats', (req, res) => {
   }
 })
 
-// Face verification test endpoint
+// Face verification test endpoint (configuration only)
 app.get('/api/debug/test-face-verification', async (req, res) => {
-  const faceVerificationAPI = 'http://10.1.24.194:8000/verify-text'
   try {
-    console.log('🔍 Testing face verification API connectivity:', faceVerificationAPI)
-    
-    // Test with empty POST request to see API response format
-    const response = await fetch(faceVerificationAPI, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ test: 'connection' }),
-      timeout: 10000
-    })
-    
-    const responseText = await response.text()
-    console.log('📡 Face verification API response:', responseText)
-    
     res.json({ 
-      success: true, 
-      message: 'Face verification API is reachable and responding',
-      status: response.status,
-      statusText: response.statusText,
-      apiEndpoint: faceVerificationAPI,
-      apiResponse: responseText,
-      note: 'API expects ref_file and live_file fields for actual verification'
+      success: true,
+      message: 'Face verification configured',
+      apiEndpoint: FACE_VERIFICATION_URL,
+      requiresHeader: 'x-api-key',
+      hasApiKeyConfigured: Boolean(FACE_VERIFICATION_API_KEY),
+      expectedMethod: 'POST',
+      expectedFormat: 'multipart/form-data',
+      expectedFields: { live_file: 'File - Live captured image (jpeg/png)', custom_threshold: 'optional (0-1)' }
     })
   } catch (error) {
-    console.error('❌ Face verification API test failed:', error)
-    res.json({ 
-      success: false, 
-      message: 'Face verification API is not reachable',
-      error: error.message,
-      apiEndpoint: faceVerificationAPI
-    })
+    res.json({ success: false, error: error.message })
   }
 })
 
 // Debug endpoint to understand face verification API response format
 app.get('/api/debug/face-verification-format', (req, res) => {
   res.json({
-    apiEndpoint: 'http://10.1.24.194:8000/verify-text',
+    apiEndpoint: FACE_VERIFICATION_URL,
+    requiredHeader: 'x-api-key',
+    hasApiKeyConfigured: Boolean(FACE_VERIFICATION_API_KEY),
     expectedMethod: 'POST',
     expectedFormat: 'multipart/form-data',
     expectedFields: {
-      ref_file: 'File - Reference image for comparison',
-      live_file: 'File - Live captured image to verify'
+      live_file: 'File - Live captured image to verify',
+      custom_threshold: 'Optional float (0-1). Default server-side ~0.30'
     },
     possibleResponses: {
-      success: 'HTTP 200 with verification result',
-      failure: 'HTTP 200 with verification failure',
+      success: 'HTTP 200 with verification result JSON',
+      failure: 'HTTP 200 with verification=false',
       error: 'HTTP 4xx/5xx with error details'
-    },
-    troubleshooting: {
-      jsonParseError: 'API returns non-JSON response (possibly image or text)',
-      solution: 'Handle response as text first, then parse if JSON'
     }
   })
 })
@@ -1050,11 +1029,17 @@ app.post("/api/tourists/:id/reset-sos", async (req, res) => {
   try {
     const { id } = req.params
 
-    // Reset SOS on blockchain using service
-    const blockchainResult = await blockchainService.resetSOS(Number(id))
-
-    if (!blockchainResult.success) {
-      return res.status(500).json({ error: "Blockchain SOS reset failed: " + blockchainResult.error })
+    // Reset SOS on blockchain using service (optional - continue if it fails)
+    let blockchainResult = { success: false, error: 'Not attempted' }
+    if (blockchainService && blockchainService.contract) {
+      try {
+        blockchainResult = await blockchainService.resetSOS(Number(id))
+        if (!blockchainResult.success) {
+          console.warn(`⚠️ Blockchain SOS reset failed for tourist ${id}: ${blockchainResult.error}`)
+        }
+      } catch (e) {
+        console.warn(`⚠️ Blockchain SOS reset error for tourist ${id}:`, e.message)
+      }
     }
 
     // Update in MongoDB
@@ -1846,6 +1831,35 @@ app.get('/api/geofencing/alerts/:touristId', async (req, res) => {
   }
 });
 
+// Recommendations API
+const recommendationsService = require('./services/recommendationsService');
+
+app.get('/api/recommendations', async (req, res) => {
+  try {
+    const { latitude, longitude, radius } = req.query;
+    
+    if (!latitude || !longitude) {
+      return res.status(400).json({ 
+        success: false, 
+        error: 'Latitude and longitude are required' 
+      });
+    }
+    
+    const lat = parseFloat(latitude);
+    const lon = parseFloat(longitude);
+    const searchRadius = radius ? parseInt(radius) : 5000;
+    
+    const recommendations = await recommendationsService.getAllRecommendations(lat, lon, searchRadius);
+    res.json(recommendations);
+  } catch (error) {
+    console.error('Recommendations API error:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message 
+    });
+  }
+});
+
 // ML Service proxy routes
 app.get("/api/ml/health", async (req, res) => {
   try {
@@ -1874,6 +1888,44 @@ app.post("/api/ml/predict", async (req, res) => {
       success: false,
       error: "ML prediction failed: " + error.message 
     })
+  }
+})
+
+// Face verification proxy (keeps API key on server)
+app.post('/api/face/verify', async (req, res) => {
+  try {
+    console.log(`[face] Incoming request from ${req.ip} at ${new Date().toISOString()}`)
+    const { imageBase64, customThreshold } = req.body || {}
+    console.log(`[face] Body received: imageBase64=${imageBase64 ? imageBase64.length + ' bytes(b64)' : 'missing'}, customThreshold=${customThreshold}`)
+    if (!imageBase64) {
+      return res.status(400).json({ success: false, error: 'imageBase64 required' })
+    }
+
+    const form = new FormData()
+    const buf = Buffer.from(imageBase64, 'base64')
+    form.append('live_file', buf, {
+      filename: 'live.jpg',
+      contentType: 'image/jpeg',
+      knownLength: buf.length
+    })
+    if (customThreshold !== undefined && customThreshold !== null) {
+      form.append('custom_threshold', String(customThreshold))
+    }
+
+    const headers = {
+      ...form.getHeaders(),
+      'x-api-key': FACE_VERIFICATION_API_KEY || ''
+    }
+
+    console.log(`[face] Forwarding to ${FACE_VERIFICATION_URL} with headers:`, { 'x-api-key': !!headers['x-api-key'], 'content-type': headers['content-type'] })
+    const response = await axios.post(FACE_VERIFICATION_URL, form, { headers, timeout: 20000 })
+    console.log('[face] Upstream responded:', response.status)
+    return res.json({ success: true, apiResponse: response.data })
+  } catch (error) {
+    const status = error.response?.status
+    const data = error.response?.data
+    console.error('Face verification proxy error:', status || '', error.message)
+    return res.status(500).json({ success: false, error: error.message, status, apiResponse: data })
   }
 })
 
