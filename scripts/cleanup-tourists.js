@@ -12,7 +12,7 @@ const touristSchema = new mongoose.Schema({
 const Tourist = mongoose.model("Tourist", touristSchema);
 
 const MONGODB_URI = process.env.MONGODB_URI || 
-  "mongodb+srv://siteadmin:officer123@cluster0.l6busjy.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0";
+  "mongodb://127.0.0.1:27017/tourist-guardian";
 
 async function cleanupTourists() {
   try {

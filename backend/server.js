@@ -234,7 +234,7 @@ const alerts = [] // {touristId, type, severity, message, timestamp}
 
 // MongoDB Atlas Connection
 const MONGODB_URI = process.env.MONGODB_URI ||
-  "mongodb+srv://siteadmin:officer123@cluster0.l6busjy.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0"
+  "mongodb://127.0.0.1:27017/tourist-guardian"
 
 // Alert Schema for persistent storage
 const alertSchema = new mongoose.Schema({

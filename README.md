@@ -342,7 +342,7 @@ python model_training.py --data-dir data --models-dir models
 
 There is no deployment configuration in the repo; it was built and demoed locally. General guidance:
 
-- **Backend:** any Node.js host with MongoDB Atlas. Set every secret through environment variables, and remove the hardcoded fallbacks in the code first.
+- **Backend:** any Node.js host with MongoDB Atlas. Set every secret through environment variables (`MONGODB_URI` falls back to a local MongoDB when unset).
 - **Blockchain:** Ganache is local only. For a shared deployment, add a testnet network (for example Sepolia or Polygon Amoy) to `truffle-config.js`, deploy, and point the backend at that RPC URL instead of the hardcoded `127.0.0.1:8545` in `blockchain/utils.js`.
 - **Frontend:** `npm run build` in `frontend/` produces a static build for any static host. Set `REACT_APP_API_URL`.
 - **ML service:** run `uvicorn` behind a process manager, or in a container, and set `ML_SERVICE_URL` on the backend.
